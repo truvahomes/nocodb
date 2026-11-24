@@ -61,6 +61,7 @@ export function isFloorSetColumn(column: Column): boolean {
   values.push('B10');
 
   values.push('G');
+  values.push('GF');
   values.push('L');
   values.push('LG');
   values.push('UG');
