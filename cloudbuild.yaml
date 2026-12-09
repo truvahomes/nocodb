@@ -1,0 +1,48 @@
+# Cloud Build -> Artifact Registry -> Cloud Run (nocodb-production-c31b3c, asia-south1)
+substitutions:
+  _TAG: manual
+  _REGION: asia-south1
+  _SERVICE: nocodb
+  _REPO: nocodb
+  _RUNTIME_SA: nocodb-runtime@${PROJECT_ID}.iam.gserviceaccount.com
+steps:
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    env: ["DOCKER_BUILDKIT=1"]
+    args: ["build", "-f", "Dockerfile.cloudrun", "-t", "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_SERVICE}:${_TAG}", "-t", "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_SERVICE}:latest", "."]
+  - id: push
+    name: gcr.io/cloud-builders/docker
+    args: ["push", "--all-tags", "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_SERVICE}"]
+  - id: deploy
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - ${_SERVICE}
+      - --image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_SERVICE}:${_TAG}
+      - --region=${_REGION}
+      - --service-account=${_RUNTIME_SA}
+      - --execution-environment=gen2
+      - --cpu=2
+      - --memory=6Gi
+      - --port=8080
+      - --min-instances=1
+      - --max-instances=1
+      - --cpu-boost
+      - --no-cpu-throttling
+      - --concurrency=100
+      - --timeout=3600
+      - --ingress=internal-and-cloud-load-balancing
+      - --network=projects/truva-net-prod/global/networks/vpc-prod
+      - --subnet=projects/truva-net-prod/regions/${_REGION}/subnetworks/subnet-prod-as1
+      - --vpc-egress=all-traffic
+      - --env-vars-file=deploy/cloud-run/env.yaml
+      - --set-secrets=NC_DB=nc-db:latest,NC_AUTH_JWT_SECRET=nc-auth-jwt-secret:latest,NC_GOOGLE_CLIENT_SECRET=nc-google-client-secret:latest,NC_S3_ACCESS_KEY=nc-s3-access-key:latest,NC_S3_ACCESS_SECRET=nc-s3-access-secret:latest
+      - --allow-unauthenticated
+images:
+  - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_SERVICE}:${_TAG}
+options:
+  machineType: E2_HIGHCPU_32
+  logging: CLOUD_LOGGING_ONLY
+timeout: 3600s

@@ -1,0 +1,30 @@
+# syntax=docker/dockerfile:1
+# Truva NocoDB image for Cloud Run. Mirrors the build App Runner runs on
+# truva-latest (bootstrap -> nuxt generate -> rspack docker:build), then starts
+# docker/main.js on :8080.
+FROM node:22-slim
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 python-is-python3 make g++ git libssl-dev dumb-init curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN corepack enable && corepack prepare pnpm@10.28.2 --activate
+
+COPY . .
+
+ENV NODE_OPTIONS=--max-old-space-size=12288 \
+    CI=true
+RUN pnpm run bootstrap \
+    && pnpm --filter=nc-gui run generate \
+    && pnpm --filter=nocodb run docker:build
+
+ENV NODE_ENV=production \
+    NC_DOCKER=0.6 \
+    NC_TOOL_DIR=/usr/app/data/ \
+    NC_GUI_DIST_PATH=/app/packages/nc-gui/.output/public \
+    PORT=8080 \
+    NODE_OPTIONS=--max-old-space-size=4096
+EXPOSE 8080
+ENTRYPOINT ["/usr/bin/dumb-init", "--"]
+CMD ["node", "packages/nocodb/docker/main.js"]

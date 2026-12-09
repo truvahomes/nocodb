@@ -1,0 +1,11 @@
+.git
+**/node_modules
+**/.nuxt
+**/.output
+docs
+tests
+charts
+markdown
+docker-compose
+**/*.log
+packages/nocodb/noco.db
