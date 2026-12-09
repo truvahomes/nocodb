@@ -2,10 +2,10 @@
 **/node_modules
 **/.nuxt
 **/.output
-docs
-tests
-charts
-markdown
-docker-compose
+/docs
+/tests
+/charts
+/markdown
+/docker-compose
 **/*.log
-packages/nocodb/noco.db
+/packages/nocodb/noco.db

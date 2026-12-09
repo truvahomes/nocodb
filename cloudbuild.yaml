@@ -4,7 +4,6 @@ substitutions:
   _REGION: asia-south1
   _SERVICE: nocodb
   _REPO: nocodb
-  _RUNTIME_SA: nocodb-runtime@${PROJECT_ID}.iam.gserviceaccount.com
 steps:
   - id: build
     name: gcr.io/cloud-builders/docker
@@ -22,7 +21,7 @@ steps:
       - ${_SERVICE}
       - --image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_SERVICE}:${_TAG}
       - --region=${_REGION}
-      - --service-account=${_RUNTIME_SA}
+      - --service-account=nocodb-runtime@${PROJECT_ID}.iam.gserviceaccount.com
       - --execution-environment=gen2
       - --cpu=2
       - --memory=6Gi
