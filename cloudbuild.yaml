@@ -1,47 +1,113 @@
-# Cloud Build -> Artifact Registry -> Cloud Run (nocodb-production-c31b3c, asia-south1)
+# Cloud Build -> Artifact Registry -> Cloud Run for NocoDB (nocodb-production-c31b3c, asia-south1).
+# Image tag is <IST yyyymmdd-HHMMSS>-<7-char commit sha>, for example 20261214-151000-a1b2c3d.
+# There is no GitHub trigger yet. A manual submit must pass --substitutions=SHORT_SHA=<7-char sha>.
+#
+# All NocoDB settings, plain and secret, live in the Secret Manager JSON secret ${_SECRET}
+# (a single JSON object of KEY: value). Cloud Run mounts it at /secrets/${_SECRET} and
+# deploy/cloud-run/cloud-run-entrypoint.sh exports every key before starting NocoDB.
+# NC_DB points at Cloud SQL internal-mysql-prod (migro-prod), database nocodb_metadata.
+
 substitutions:
-  _TAG: manual
-  _REGION: asia-south1
-  _SERVICE: nocodb
-  _REPO: nocodb
-steps:
-  - id: build
-    name: gcr.io/cloud-builders/docker
-    env: ["DOCKER_BUILDKIT=1"]
-    args: ["build", "-f", "Dockerfile.cloudrun", "-t", "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_SERVICE}:${_TAG}", "-t", "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_SERVICE}:latest", "."]
-  - id: push
-    name: gcr.io/cloud-builders/docker
-    args: ["push", "--all-tags", "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_SERVICE}"]
-  - id: deploy
-    name: gcr.io/google.com/cloudsdktool/cloud-sdk
-    entrypoint: gcloud
-    args:
-      - run
-      - deploy
-      - ${_SERVICE}
-      - --image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_SERVICE}:${_TAG}
-      - --region=${_REGION}
-      - --service-account=nocodb-runtime@${PROJECT_ID}.iam.gserviceaccount.com
-      - --execution-environment=gen2
-      - --cpu=2
-      - --memory=6Gi
-      - --port=8080
-      - --min-instances=1
-      - --max-instances=1
-      - --cpu-boost
-      - --no-cpu-throttling
-      - --concurrency=100
-      - --timeout=3600
-      - --ingress=internal-and-cloud-load-balancing
-      - --network=projects/truva-net-prod/global/networks/vpc-prod
-      - --subnet=projects/truva-net-prod/regions/${_REGION}/subnetworks/subnet-prod-as1
-      - --vpc-egress=all-traffic
-      - --env-vars-file=deploy/cloud-run/env.yaml
-      - --set-secrets=NC_DB=nc-db:latest,NC_AUTH_JWT_SECRET=nc-auth-jwt-secret:latest,NC_GOOGLE_CLIENT_SECRET=nc-google-client-secret:latest,NC_S3_ACCESS_KEY=nc-s3-access-key:latest,NC_S3_ACCESS_SECRET=nc-s3-access-secret:latest
-      - --allow-unauthenticated
-images:
-  - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_SERVICE}:${_TAG}
+    _REGION: asia-south1
+    _SERVICE: nocodb
+    _AR_REPO: nocodb
+    _VPC_NETWORK: projects/truva-net-prod/global/networks/vpc-prod
+    _VPC_SUBNET: projects/truva-net-prod/regions/asia-south1/subnetworks/subnet-prod-as1
+    _SECRET: nocodb-production
+    # Match the App Runner nocodb service: 2 vCPU, 6 GiB, single instance.
+    _MIN_INSTANCES: '1'
+    _MAX_INSTANCES: '1'
+    _CPU: '2'
+    _MEMORY: 6Gi
+    _TIMEOUT: '3600s'
+
 options:
-  machineType: E2_HIGHCPU_32
-  logging: CLOUD_LOGGING_ONLY
+    logging: CLOUD_LOGGING_ONLY
+    machineType: E2_HIGHCPU_32
+
+steps:
+    - id: image-tag
+      name: gcr.io/google.com/cloudsdktool/cloud-sdk
+      entrypoint: bash
+      args:
+          - -c
+          - |
+              set -euo pipefail
+              sha="$SHORT_SHA"
+              if [ -z "$$sha" ]; then
+                echo "SHORT_SHA is empty. Pass --substitutions=SHORT_SHA=<7-char sha>." >&2
+                exit 1
+              fi
+              stamp="$$(TZ=Asia/Kolkata date +%Y%m%d-%H%M%S)"
+              tag="$${stamp}-$${sha}"
+              printf '%s' "$$tag" > /workspace/.image-tag
+              echo "Image tag: $$tag"
+
+    - id: build
+      name: gcr.io/cloud-builders/docker
+      entrypoint: bash
+      args:
+          - -c
+          - |
+              set -euo pipefail
+              tag="$$(cat /workspace/.image-tag)"
+              image="${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_SERVICE}:$$tag"
+              DOCKER_BUILDKIT=1 docker build -f Dockerfile.cloudrun -t "$$image" .
+              printf '%s' "$$image" > /workspace/.image-uri
+
+    - id: push
+      name: gcr.io/cloud-builders/docker
+      entrypoint: bash
+      args:
+          - -c
+          - |
+              set -euo pipefail
+              docker push "$$(cat /workspace/.image-uri)"
+
+    - id: deploy
+      name: gcr.io/google.com/cloudsdktool/cloud-sdk
+      entrypoint: bash
+      args:
+          - -c
+          - |
+              set -euo pipefail
+              tag="$$(cat /workspace/.image-tag)"
+              image="$$(cat /workspace/.image-uri)"
+              sha="$SHORT_SHA"
+              branch="$$(printf '%s' "$BRANCH_NAME" | tr '[:upper:]/' '[:lower:]-' | tr -cd 'a-z0-9_-' | cut -c1-63)"
+              labels="commit-sha=$$sha"
+              if [ -n "$$branch" ]; then
+                labels="$$labels,git-branch=$$branch"
+              fi
+              suffix="t$$tag"
+              if [ -n "$$branch" ]; then
+                suffix="$$suffix-$$(printf '%s' "$$branch" | cut -c1-18)"
+              fi
+              suffix="$$(printf '%s' "$$suffix" | sed 's/-*$$//')"
+              gcloud run deploy ${_SERVICE} \
+                --project=$PROJECT_ID \
+                --region=${_REGION} \
+                --image="$$image" \
+                --revision-suffix="$$suffix" \
+                --update-labels="$$labels" \
+                --service-account=nocodb-runtime@$PROJECT_ID.iam.gserviceaccount.com \
+                --port=8080 \
+                --cpu=${_CPU} \
+                --memory=${_MEMORY} \
+                --timeout=${_TIMEOUT} \
+                --concurrency=100 \
+                --min-instances=${_MIN_INSTANCES} \
+                --max-instances=${_MAX_INSTANCES} \
+                --cpu-boost \
+                --no-cpu-throttling \
+                --execution-environment=gen2 \
+                --network=${_VPC_NETWORK} \
+                --subnet=${_VPC_SUBNET} \
+                --vpc-egress=all-traffic \
+                --set-secrets=/secrets/${_SECRET}=${_SECRET}:latest \
+                --set-env-vars=NC_SECRET_FILE=/secrets/${_SECRET},NODE_ENV=production \
+                --no-invoker-iam-check \
+                --no-allow-unauthenticated \
+                --ingress=internal-and-cloud-load-balancing
+
 timeout: 3600s
